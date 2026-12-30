@@ -33,6 +33,14 @@ $Log: stdpardialog.cpp,v $
 #include <QDebug>
 #include <QFontMetrics>
 #include <QSettings>
+#include <QSplitter>
+#include <QScrollBar>
+#include <QScrollArea>
+#include <QPushButton>
+#include <QItemSelectionModel>
+#include <QSet>
+#include <QShortcut>
+#include <QSignalBlocker>
 
 #include <common_gui/rich_parameter/rich_parameter_list_frame.h>
 
@@ -42,6 +50,18 @@ $Log: stdpardialog.cpp,v $
 #include "../common/mlexception.h"
 
 using namespace std;
+
+class AllLayerEyesCheckBox : public QCheckBox
+{
+public:
+    using QCheckBox::QCheckBox;
+protected:
+    void nextCheckState() override {
+        // A mixed document becomes entirely visible on the next click.
+        setCheckState(checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    }
+};
+
 
 LayerDialog::LayerDialog(QWidget *parent )
 	: QDockWidget(parent)
@@ -72,6 +92,137 @@ LayerDialog::LayerDialog(QWidget *parent )
 	groupboxlay->addWidget(_applytovis);
 	_renderingtabcontainer->setLayout(groupboxlay);
 	ui->renderingLayout->addWidget(_renderingtabcontainer);
+
+	// Keep the original controls, but let the list, rendering controls and log
+	// be resized independently instead of competing in one vertical layout.
+	panelSplitter = new QSplitter(Qt::Vertical, ui->dockWidgetContents);
+	panelSplitter->setObjectName("stableLayersPanelSplitter");
+	panelSplitter->setHandleWidth(12);
+	panelSplitter->setStyleSheet(
+		"QSplitter#stableLayersPanelSplitter::handle:vertical { background: #c9cdd2; border-top: 1px solid #8b929b; border-bottom: 1px solid #8b929b; }"
+		"QSplitter#stableLayersPanelSplitter::handle:vertical:hover { background: #a6c7e7; }");
+	panelSplitter->setChildrenCollapsible(false);
+	QWidget* listPane = new QWidget(panelSplitter);
+    listPane->setObjectName("nativeLayersListPane");
+	QVBoxLayout* listLayout = new QVBoxLayout(listPane);
+	listLayout->setContentsMargins(0, 0, 0, 0);
+	QHBoxLayout* options = new QHBoxLayout();
+	showLayerDetails = new QCheckBox(tr("Show details"), listPane);
+	showLayerDetails->setObjectName("showLayerDetails");
+	showLayerDetails->setToolTip(tr("Enable expandable file, vertex, face and custom attribute details. Uncheck to hide them."));
+	autoScrollLayers = new QCheckBox(tr("Auto-scroll"), listPane);
+	autoScrollLayers->setObjectName("autoScrollLayers");
+	autoScrollLayers->setToolTip(tr("Scroll to the current layer automatically. Leave unchecked to keep the list in place."));
+	QSettings panelSettings;
+	showLayerDetails->setChecked(panelSettings.value("StableLayers/showDetails", false).toBool());
+	autoScrollLayers->setChecked(panelSettings.value("StableLayers/autoScroll", false).toBool());
+	options->addWidget(showLayerDetails);
+	options->addWidget(autoScrollLayers);
+	options->addStretch();
+	listLayout->addLayout(options);
+	QHBoxLayout* layerActions = new QHBoxLayout();
+	selectAllLayersButton = new QPushButton(tr("Select all"), listPane);
+	selectAllLayersButton->setObjectName("selectAllMeshLayers");
+	deleteSelectedLayersButton = new QPushButton(tr("Delete selected"), listPane);
+	deleteSelectedLayersButton->setObjectName("deleteSelectedMeshLayers");
+	deleteAllLayersButton = new QPushButton(tr("Delete all"), listPane);
+	deleteAllLayersButton->setObjectName("deleteAllMeshLayers");
+	selectAllLayersButton->setToolTip(tr("Select every mesh layer. Ctrl-click or Shift-click layer names to select a subset."));
+	deleteSelectedLayersButton->setToolTip(tr("Remove the selected mesh layers from this project. Files on disk are kept."));
+	deleteAllLayersButton->setToolTip(tr("Remove all mesh layers from this project. Files on disk are kept."));
+	layerActions->addWidget(selectAllLayersButton);
+	layerActions->addWidget(deleteSelectedLayersButton);
+	layerActions->addWidget(deleteAllLayersButton);
+	listLayout->addLayout(layerActions);
+    QHBoxLayout* visibilityActions = new QHBoxLayout();
+    allLayerEyes = new AllLayerEyesCheckBox(tr("All eyes"), listPane);
+    allLayerEyes->setObjectName("allLayerEyes");
+    allLayerEyes->setTristate(true);
+    allLayerEyes->setToolTip(tr("Click to open every eye. Click again to close every eye. A dash means some layers are visible."));
+    visibilityActions->addWidget(allLayerEyes);
+    connect(allLayerEyes, &QCheckBox::stateChanged, this, [this](int state) {
+        if (state != Qt::PartiallyChecked) setAllMeshLayersVisible(state == Qt::Checked);
+    });
+
+    auto* showAll = new QPushButton(QIcon(":/images/layer_eye_open.png"), tr("Show all"), listPane);
+    auto* hideAll = new QPushButton(QIcon(":/images/layer_eye_close.png"), tr("Hide all"), listPane);
+    showAll->setObjectName("showAllMeshLayers");
+    hideAll->setObjectName("hideAllMeshLayers");
+    showAll->setToolTip(tr("Make all model layers visible."));
+    hideAll->setToolTip(tr("Make all model layers invisible."));
+    visibilityActions->addWidget(showAll); visibilityActions->addWidget(hideAll);
+    listLayout->addLayout(visibilityActions);
+    connect(showAll, &QPushButton::clicked, this, [this]() { setAllMeshLayersVisible(true); });
+    connect(hideAll, &QPushButton::clicked, this, [this]() { setAllMeshLayersVisible(false); });
+
+	connect(selectAllLayersButton, &QPushButton::clicked, this, &LayerDialog::selectAllMeshLayers);
+	connect(deleteSelectedLayersButton, &QPushButton::clicked, this, &LayerDialog::deleteSelectedMeshLayers);
+	connect(deleteAllLayersButton, &QPushButton::clicked, this, &LayerDialog::deleteAllMeshLayers);
+	connect(ui->meshTreeWidget, &QTreeWidget::itemSelectionChanged, this, &LayerDialog::updateLayerActionButtons);
+	ui->meshTreeWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+	ui->meshTreeWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
+	QShortcut* deleteShortcut = new QShortcut(QKeySequence(Qt::Key_Delete), ui->meshTreeWidget);
+	deleteShortcut->setContext(Qt::WidgetShortcut);
+	connect(deleteShortcut, &QShortcut::activated, this, &LayerDialog::deleteSelectedMeshLayers);
+	ui->verticalLayout->removeWidget(ui->meshTreeWidget);
+	listLayout->addWidget(ui->meshTreeWidget, 1);
+	ui->verticalLayout->removeItem(ui->verticalLayout_2);
+	ui->verticalLayout_2->setParent(nullptr);
+	listLayout->addLayout(ui->verticalLayout_2);
+	ui->meshTreeWidget->setMinimumHeight(60);
+	ui->meshTreeWidget->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	ui->meshTreeWidget->setExpandsOnDoubleClick(false);
+	ui->meshTreeWidget->setFollowSelection(autoScrollLayers->isChecked());
+	ui->meshTreeWidget->setAutoScroll(autoScrollLayers->isChecked());
+	QWidget* controlsPane = new QWidget();
+	QVBoxLayout* controlsLayout = new QVBoxLayout(controlsPane);
+	controlsLayout->setContentsMargins(0, 0, 0, 0);
+	for (QVBoxLayout* layout : {ui->renderingLayout, ui->rasterLayout, ui->subLayout}) {
+		ui->verticalLayout->removeItem(layout);
+		layout->setParent(nullptr);
+		controlsLayout->addLayout(layout);
+	}
+	QScrollArea* controlsScroll = new QScrollArea(panelSplitter);
+	controlsScroll->setObjectName("stableLayersControlsScroll");
+	controlsScroll->setFrameShape(QFrame::NoFrame);
+	controlsScroll->setWidgetResizable(true);
+	controlsScroll->setWidget(controlsPane);
+	controlsScroll->setMinimumHeight(60);
+	QWidget* logPane = new QWidget(panelSplitter);
+	QVBoxLayout* logLayout = new QVBoxLayout(logPane);
+	logLayout->setContentsMargins(0, 0, 0, 0);
+	ui->verticalLayout->removeWidget(ui->logPlainTextEdit);
+	ui->verticalLayout->removeWidget(ui->frame);
+	logLayout->addWidget(ui->logPlainTextEdit, 1);
+	logLayout->addWidget(ui->frame);
+	ui->logPlainTextEdit->setMinimumHeight(30);
+	panelSplitter->addWidget(listPane);
+	panelSplitter->addWidget(controlsScroll);
+	panelSplitter->addWidget(logPane);
+	for (int handle = 1; handle < panelSplitter->count(); ++handle) {
+		panelSplitter->handle(handle)->setToolTip(tr("Drag up or down to resize the panels. The size is remembered."));
+		panelSplitter->handle(handle)->setCursor(Qt::SplitVCursor);
+	}
+	panelSplitter->setStretchFactor(0, 3);
+	panelSplitter->setStretchFactor(1, 2);
+	panelSplitter->setStretchFactor(2, 1);
+	panelSplitter->setSizes({360, 260, 140});
+	ui->verticalLayout->addWidget(panelSplitter);
+	panelSplitter->restoreState(panelSettings.value("StableLayers/panelSplitter").toByteArray());
+	connect(panelSplitter, &QSplitter::splitterMoved, this, [this](int, int) { savePanelPreferences(); });
+	connect(showLayerDetails, &QCheckBox::toggled, this, [this](bool enabled) {
+		QSettings().setValue("StableLayers/showDetails", enabled);
+		// The parameterless updateTable slot is an upstream no-op; request
+		// the complete rendering-data update through the main window instead.
+		emit toBeShow();
+	});
+	connect(autoScrollLayers, &QCheckBox::toggled, this, [this](bool enabled) {
+		ui->meshTreeWidget->setFollowSelection(enabled);
+		ui->meshTreeWidget->setAutoScroll(enabled);
+		QSettings().setValue("StableLayers/autoScroll", enabled);
+		if (enabled && ui->meshTreeWidget->currentItem())
+			ui->meshTreeWidget->scrollToItem(ui->meshTreeWidget->currentItem());
+	});
 
 	// The following connection is used to associate the click with the change of the current mesh.
 	connect(ui->meshTreeWidget, SIGNAL(itemPressed(QTreeWidgetItem * , int  )) , this,  SLOT(meshItemClicked(QTreeWidgetItem * , int ) ) );
@@ -114,7 +265,79 @@ LayerDialog::LayerDialog(QWidget *parent )
 	connect(ui->meshTreeWidget, SIGNAL(customContextMenuRequested(const QPoint&)),this, SLOT(showContextMenu(const QPoint&)));
 	connect(ui->rasterTreeWidget, SIGNAL(customContextMenuRequested(const QPoint&)),this, SLOT(showContextMenu(const QPoint&)));
 	connect(ui->decParsTree, SIGNAL(customContextMenuRequested(const QPoint&)),this, SLOT(showContextMenu(const QPoint&)));
-	setMinimumSize(_tabw->size().width() + 10, minimumSize().height());
+	setMinimumSize(280, 240);
+	updateLayerActionButtons();
+}
+
+void LayerDialog::selectAllMeshLayers()
+{
+	for (int i = 0; i < ui->meshTreeWidget->topLevelItemCount(); ++i)
+		ui->meshTreeWidget->topLevelItem(i)->setSelected(true);
+	updateLayerActionButtons();
+}
+
+void LayerDialog::deleteSelectedMeshLayers()
+{
+	QList<int> ids;
+	for (QTreeWidgetItem* item : ui->meshTreeWidget->selectedItems()) {
+		if (MeshTreeWidgetItem* mesh = dynamic_cast<MeshTreeWidgetItem*>(item))
+			ids.append(mesh->_meshid);
+	}
+	removeMeshLayers(ids);
+}
+
+void LayerDialog::deleteAllMeshLayers()
+{
+	QList<int> ids;
+	if (mw && mw->meshDoc()) {
+		for (MeshModel& mesh : mw->meshDoc()->meshIterator())
+			ids.append(mesh.id());
+	}
+	removeMeshLayers(ids);
+}
+
+void LayerDialog::removeMeshLayers(const QList<int>& ids)
+{
+	if (!mw || !mw->meshDoc() || mw->meshDoc()->isBusy() || ids.isEmpty())
+		return;
+	pauseAnim();
+	MeshDocument* document = mw->meshDoc();
+	// Snapshot IDs before deletion: document signals may rebuild the list and
+	// invalidate every QTreeWidgetItem while GPU buffers are being released.
+	for (int id : ids) {
+		if (document->getMesh(id))
+			document->delMesh(id);
+	}
+	emit toBeShow();
+	updateLayerActionButtons();
+	if (mw->GLA())
+		mw->GLA()->update();
+}
+
+void LayerDialog::updateLayerActionButtons()
+{
+	const bool any = ui->meshTreeWidget->topLevelItemCount() > 0;
+	bool selected = false;
+	for (QTreeWidgetItem* item : ui->meshTreeWidget->selectedItems())
+		selected = selected || dynamic_cast<MeshTreeWidgetItem*>(item) != nullptr;
+	selectAllLayersButton->setEnabled(any);
+    if (allLayerEyes) allLayerEyes->setEnabled(any);
+	deleteSelectedLayersButton->setEnabled(selected);
+	deleteAllLayersButton->setEnabled(any);
+}
+
+void LayerDialog::savePanelPreferences()
+{
+	QSettings settings;
+	settings.setValue("StableLayers/panelSplitter", panelSplitter->saveState());
+	settings.setValue("StableLayers/listScroll", ui->meshTreeWidget->verticalScrollBar()->value());
+}
+
+void LayerDialog::restoreListPosition()
+{
+	ui->meshTreeWidget->doItemsLayout();
+	if (!autoScrollLayers->isChecked())
+		ui->meshTreeWidget->verticalScrollBar()->setValue(QSettings().value("StableLayers/listScroll", 0).toInt());
 }
 
 void LayerDialog::keyPressEvent ( QKeyEvent * event )
@@ -709,6 +932,14 @@ void LayerDialog::updateTable(const MLSceneGLSharedDataContext::PerMeshRendering
 	if (md == NULL)
 		return;
 
+	const int previousScroll = ui->meshTreeWidget->verticalScrollBar()->value();
+	const int previousHorizontalScroll = ui->meshTreeWidget->horizontalScrollBar()->value();
+	QSet<int> selectedIds;
+	for (QTreeWidgetItem* selected : ui->meshTreeWidget->selectedItems()) {
+		if (MeshTreeWidgetItem* mesh = dynamic_cast<MeshTreeWidgetItem*>(selected))
+			selectedIds.insert(mesh->_meshid);
+	}
+	const bool firstPopulation = ui->meshTreeWidget->topLevelItemCount() == 0;
 	ui->meshTreeWidget->clear();
 
 	ui->meshTreeWidget->header()->setSectionResizeMode(2, QHeaderView::Stretch);
@@ -743,9 +974,20 @@ void LayerDialog::updateTable(const MLSceneGLSharedDataContext::PerMeshRendering
 			connect(rendertb,SIGNAL(activatedAction(MLRenderingAction*)),this,SLOT(actionActivated(MLRenderingAction*)));
 
 			MeshTreeWidgetItem* item = new MeshTreeWidgetItem(&mmd,ui->meshTreeWidget,rendertb);
-			item->setExpanded(expandedMap.value(qMakePair(item->_meshid,-1)));
-
-			addDefaultNotes(item,&mmd);
+			if (showLayerDetails->isChecked()) {
+				addDefaultNotes(item,&mmd);
+				QList<QTreeWidgetItem*> notes;
+				for (int i = 0; i < item->childCount(); ++i)
+					notes.append(item->child(i));
+				while (!notes.isEmpty()) {
+					QTreeWidgetItem* note = notes.takeFirst();
+					note->setFlags(note->flags() & ~Qt::ItemIsSelectable);
+					for (int i = 0; i < note->childCount(); ++i)
+						notes.append(note->child(i));
+				}
+				item->setExpanded(expandedMap.value(qMakePair(item->_meshid,-1)));
+			}
+			item->setSelected(selectedIds.contains(mmd.id()) || (firstPopulation && md->mm() == &mmd));
 			itms.push_back(item);
 			//Adding default annotations
 		}
@@ -779,6 +1021,12 @@ void LayerDialog::updateTable(const MLSceneGLSharedDataContext::PerMeshRendering
 	updateTreeWidgetSizes(ui->meshTreeWidget);
 	updatePerMeshItemVisibility();
 	updatePerMeshItemSelectionStatus();
+	updateLayerActionButtons();
+	ui->meshTreeWidget->doItemsLayout();
+	if (!autoScrollLayers->isChecked()) {
+		ui->meshTreeWidget->verticalScrollBar()->setValue(previousScroll);
+		ui->meshTreeWidget->horizontalScrollBar()->setValue(previousHorizontalScroll);
+	}
 
 	if (md->rasterNumber() > 0)
 		ui->rasterTreeWidget->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
@@ -1071,6 +1319,7 @@ void LayerDialog::resetAnim()
 
 LayerDialog::~LayerDialog()
 {
+	savePanelPreferences();
 	delete ui;
 }
 
@@ -1145,7 +1394,7 @@ void LayerDialog::updatePerMeshItemSelectionStatus()
 			MeshTreeWidgetItem* item = dynamic_cast<MeshTreeWidgetItem*>(ui->meshTreeWidget->topLevelItem(ii));
 			if ((item != NULL)) {
 				if((unsigned int)item->_meshid == mm->id()) {
-					ui->meshTreeWidget->setCurrentItem(item);
+					ui->meshTreeWidget->setCurrentItem(item, 0, QItemSelectionModel::NoUpdate);
 					_tabw->updatePerMeshRenderingAction(item->_rendertoolbar->getRenderingActions());
 					QString meshLabel = mm->label();
 					if (meshLabel.size() > 40){
@@ -1162,6 +1411,7 @@ void LayerDialog::updatePerMeshItemSelectionStatus()
 	}
 	if (md->meshNumber() == 0)
 		_renderingtabcontainer->setTitle(QString());
+	_renderingtabcontainer->setVisible(md->meshNumber() > 0);
 }
 
 void LayerDialog::updatePerRasterItemSelectionStatus()
@@ -1293,6 +1543,7 @@ void LayerDialog::updatePerMeshItemVisibility()
 	if (md == NULL)
 		return;
 	bool allhidden = true;
+    bool allvisible = md->meshNumber() > 0;
 	for(int ii = 0;ii < ui->meshTreeWidget->topLevelItemCount();++ii) {
 		QTreeWidgetItem* qitm = ui->meshTreeWidget->topLevelItem(ii);
 		MeshTreeWidgetItem* mitm = dynamic_cast<MeshTreeWidgetItem*>(qitm);
@@ -1302,11 +1553,18 @@ void LayerDialog::updatePerMeshItemVisibility()
 			if (mm != NULL)
 			{
 				allhidden = allhidden && !(mm->isVisible());
+                allvisible = allvisible && mm->isVisible();
 				mitm->updateVisibilityIcon(mm->isVisible());
 			}
 		}
 	}
 
+    if (allLayerEyes) {
+        const QSignalBlocker block(allLayerEyes);
+        allLayerEyes->setEnabled(md->meshNumber() > 0);
+        allLayerEyes->setCheckState(allvisible ? Qt::Checked : (allhidden ? Qt::Unchecked : Qt::PartiallyChecked));
+        allLayerEyes->setIcon(QIcon(allhidden ? ":/images/layer_eye_close.png" : ":/images/layer_eye_open.png"));
+    }
 	if ((!(md->meshNumber() == 0)) && allhidden)
 		_docitem->setIcon(0,QIcon(":/images/layer_eye_close.png"));
 	else
@@ -1544,3 +1802,13 @@ void LayerDialog::on_cleanLogPushButton_clicked()
 	ui->logPlainTextEdit->clear();
 }
 
+
+void LayerDialog::setAllMeshLayersVisible(bool visible)
+{
+    if (!mw || !mw->GLA() || !mw->meshDoc()) return;
+    ui->animPlay->setChecked(false);
+    for (MeshModel& mesh : mw->meshDoc()->meshIterator())
+        mw->GLA()->meshSetVisibility(mesh, visible);
+    updatePerMeshItemVisibility();
+    mw->GLA()->update();
+}

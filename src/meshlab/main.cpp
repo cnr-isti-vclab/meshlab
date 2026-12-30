@@ -27,6 +27,11 @@
 #include <QGLFormat>
 #include <QString>
 #include <clocale>
+#include <QSettings>
+#include "layerDialog.h"
+#include "stable_layers_smoke.h"
+#include "native_controls_smoke.h"
+#include "portable_settings.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -60,6 +65,7 @@ int main(int argc, char *argv[])
 	std::setlocale(LC_ALL, "C");
 	QLocale::setDefault(QLocale::C);
 	QCoreApplication::setOrganizationName(MeshLabApplication::organization());
+    const bool portable=configurePortableSettings(app);
 #if QT_VERSION >= 0x050100
 	// Enable support for highres images (added in Qt 5.1, but off by default)
 	QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
@@ -67,6 +73,42 @@ int main(int argc, char *argv[])
 
 	QString tmp = MeshLabApplication::appArchitecturalName(MeshLabApplication::HW_ARCHITECTURE(QSysInfo::WordSize));
 	QCoreApplication::setApplicationName(MeshLabApplication::appArchitecturalName(MeshLabApplication::HW_ARCHITECTURE(QSysInfo::WordSize)));
+	// Keep this build's layout and preferences separate from the installed app.
+	const QString originalProfile = QCoreApplication::applicationName();
+	QSettings originalSettings(QSettings::NativeFormat, QSettings::UserScope,
+		MeshLabApplication::organization(), originalProfile);
+	QSettings previousSettings(QSettings::NativeFormat, QSettings::UserScope,
+		MeshLabApplication::organization(), originalProfile + "-StableLayers");
+	QCoreApplication::setApplicationName(originalProfile + "-StableLayers-v2");
+	if (!qEnvironmentVariable("MESHLAB_STABLE_SELF_TEST").isEmpty() || !qEnvironmentVariable("MESHLAB_NATIVE_SELF_TEST").isEmpty())
+		QCoreApplication::setApplicationName(originalProfile + "-StableLayers-v2-Test");
+    if(argc==3 && QString::fromLocal8Bit(argv[1])=="--export-portable-settings")
+        return exportPortableSettings(app,originalProfile+"-StableLayers-v2",QString::fromLocal8Bit(argv[2]))?0:2;
+	QSettings customSettings;
+    if(portable) customSettings.setFallbacksEnabled(false);
+	if (!customSettings.contains("StableLayers/initialized")) {
+        if(portable) {
+            QSettings defaults(QCoreApplication::applicationDirPath()+"/Settings/defaults.ini",QSettings::IniFormat);
+            for(const QString& key:defaults.allKeys()) customSettings.setValue(key,defaults.value(key));
+        } else {
+		QSettings& initialSettings = qEnvironmentVariable("MESHLAB_STABLE_SELF_TEST").isEmpty()
+			&& previousSettings.contains("StableLayers/initialized") ? previousSettings : originalSettings;
+		for (const QString& key : initialSettings.allKeys()) {
+			if (key != "ToDeletePlugins")
+				customSettings.setValue(key, initialSettings.value(key));
+		}
+        }
+		customSettings.setValue("StableLayers/initialized", true);
+	}
+
+    if(portable) {
+        customSettings.sync();
+        if(customSettings.status()!=QSettings::NoError) {
+            QMessageBox::critical(nullptr,"Portable settings","Please copy this entire folder to a writable location, such as Desktop or Documents.");
+            return 2;
+        }
+        applyPortableAppearance(app,customSettings);
+    }
 
 	QGLFormat fmt = QGLFormat::defaultFormat();
 	fmt.setAlphaBufferSize(8);
@@ -81,11 +123,26 @@ int main(int argc, char *argv[])
 		handleCriticalError(exc);
 		return -1;
 	}
+	QObject::connect(window.get(), &QWidget::windowTitleChanged, window.get(), [win = window.get()](const QString& title) {
+		QString base = title;
+		base.remove(" - Stable Layers v2");
+		base.remove(" - Stable Layers");
+		const QString revised = base + " - Stable Layers v2";
+		if (title != revised)
+			win->setWindowTitle(revised);
+	});
+	window->setWindowTitle(window->windowTitle() + " - Stable Layers v2");
+	window->setStyleSheet(window->styleSheet() +
+		"QMainWindow::separator { background: #c9cdd2; width: 8px; height: 8px; }"
+		"QMainWindow::separator:hover { background: #a6c7e7; }");
 
 	// The Meshlab window dimensions. The default is to start maximized.
 	int width = window->mwsettings.startupWindowWidth;
 	int height = window->mwsettings.startupWindowHeight;
-	if (width > 0 && height > 0) {
+	if (customSettings.contains("StableLayers/windowGeometry")) {
+		window->restoreGeometry(customSettings.value("StableLayers/windowGeometry").toByteArray());
+		window->show();
+	} else if (width > 0 && height > 0) {
 		window->resize(width, height);
 		window->show();
 	} else {
@@ -117,7 +174,21 @@ int main(int argc, char *argv[])
 			window->readViewFromFile(cameraViews.back());
 		}
 	}
+	window->restoreState(customSettings.value("StableLayers/windowState").toByteArray());
+    if (window->meshDoc()->meshNumber() > 0)
+        QMetaObject::invokeMethod(window.get(), "showLayerDlg", Qt::DirectConnection, Q_ARG(bool, true));
+	if (LayerDialog* layers = window->findChild<LayerDialog*>())
+		layers->restoreListPosition();
+	QObject::connect(&app, &QCoreApplication::aboutToQuit, window.get(), [&window]() {
+		if (LayerDialog* layers = window->findChild<LayerDialog*>())
+			layers->savePanelPreferences();
+		QSettings settings;
+		settings.setValue("StableLayers/windowGeometry", window->saveGeometry());
+		settings.setValue("StableLayers/windowState", window->saveState());
+	});
 	//else 	if(filterObj->noEvent) window.open();
+	runStableLayersSmoke(window.get());
+    runNativeControlsSmoke(window.get());
 	return app.exec();
 }
 

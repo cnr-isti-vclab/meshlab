@@ -1115,7 +1115,8 @@ void MainWindow::checkForUpdatesConnectionDone(QNetworkReply *reply)
 	qDebug() << QSslSocket::sslLibraryBuildVersionString();
 	qDebug() << QSslSocket::sslLibraryVersionString();
 	QSettings settings;
-	QSettings::setDefaultFormat(QSettings::NativeFormat);
+	if (!qApp->property("meshlabPortable").toBool())
+        QSettings::setDefaultFormat(QSettings::NativeFormat);
 
 	bool dontRemindMeAboutUpgradeVal = false;
 	const QString dontRemindMeAboutUpgradeVar("dontRemindMeAboutUpgrade");

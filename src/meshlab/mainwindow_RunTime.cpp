@@ -2690,7 +2690,8 @@ void MainWindow::showEvent(QShowEvent * event)
 {
 	QWidget::showEvent(event);
 	QSettings settings;
-	QSettings::setDefaultFormat(QSettings::NativeFormat);
+	if (!qApp->property("meshlabPortable").toBool())
+        QSettings::setDefaultFormat(QSettings::NativeFormat);
 
 	const QString informativeSettingString = "informativeShown";
 	QVariant informativeShown = settings.value(informativeSettingString);

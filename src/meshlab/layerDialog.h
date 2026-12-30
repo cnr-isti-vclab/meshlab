@@ -47,6 +47,8 @@ class DecoratePlugin;
 class RichParameterListFrame;
 class QGridLayout;
 class QToolBar;
+class QSplitter;
+class QPushButton;
 
 #include <QDialog>
 
@@ -121,6 +123,8 @@ public:
 	void setCurrentTab(const MLRenderingData& dt);
     MLRenderingParametersTab* createRenderingParametersTab();
     static void updateTreeWidgetSizes(QTreeWidget* tree);
+    void restoreListPosition();
+    void savePanelPreferences();
 protected:
     void keyPressEvent ( QKeyEvent * event );
 	void keyReleaseEvent(QKeyEvent * event);
@@ -156,9 +160,22 @@ private slots:
 	/*WARNING!!! ADDED just to avoid usual mac strange behavior. Please, avoid to use it if it's not absolutely necessary*/
 	void updateTable();
 	void on_cleanLogPushButton_clicked();
+	void selectAllMeshLayers();
+	void deleteSelectedMeshLayers();
+	void deleteAllMeshLayers();
+    void setAllMeshLayersVisible(bool visible);
+	void updateLayerActionButtons();
 
 private:
     Ui::layerDialog* ui;
+    QSplitter* panelSplitter;
+    QCheckBox* allLayerEyes = nullptr;
+    QCheckBox* showLayerDetails;
+    QCheckBox* autoScrollLayers;
+    QPushButton* selectAllLayersButton;
+    QPushButton* deleteSelectedLayersButton;
+    QPushButton* deleteAllLayersButton;
+    void removeMeshLayers(const QList<int>& ids);
     MainWindow *mw;
 
     QMenu *rasterMenu;
