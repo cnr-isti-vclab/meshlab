@@ -57,7 +57,9 @@ const QString MeshLabApplication::qtVersion()
 
 const QString MeshLabApplication::extraPluginsLocation()
 {
-	QDir appDir(QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).first());
+	QDir appDir(qApp->property("meshlabPortable").toBool()
+                ? QCoreApplication::applicationDirPath()+"/Extras"
+                : QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).first());
 	appDir.mkpath(appDir.absolutePath());
 	
 	appDir.mkdir("MeshLabExtraPlugins");
@@ -76,7 +78,9 @@ const QString MeshLabApplication::extraPluginsLocation()
 
 const QString MeshLabApplication::extraShadersLocation()
 {
-	QDir appDir(QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).first());
+	QDir appDir(qApp->property("meshlabPortable").toBool()
+                ? QCoreApplication::applicationDirPath()+"/Extras"
+                : QStandardPaths::standardLocations(QStandardPaths::AppDataLocation).first());
 	appDir.mkpath(appDir.absolutePath());
 	
 	appDir.mkdir("MeshLabExtraShaders");

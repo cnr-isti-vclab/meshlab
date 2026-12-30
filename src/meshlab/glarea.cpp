@@ -26,6 +26,7 @@
 #include <common/GLExtensionsManager.h>
 
 #include "glarea.h"
+#include "native_navigation.h"
 #include "mainwindow.h"
 #include "multiViewer_Container.h"
 #include "ml_default_decorators.h"
@@ -111,6 +112,7 @@ GLArea::GLArea(QWidget *parent, MultiViewer_Container *mvcont, RichParameterList
 	QObject::connect(copyViewSC, SIGNAL(activated()), (QWidget*)this, SLOT(copyToClip()));
 	QShortcut *pasteViewSC = new QShortcut(QKeySequence::Paste, (QWidget*)this);
 	QObject::connect(pasteViewSC, SIGNAL(activated()), (QWidget*)this, SLOT(pasteFromClip()));
+    new NativeNavigation(this);
 
     /*getting the meshlab MainWindow from parent, which is QWorkspace.
     *note as soon as the GLArea is added as Window to the QWorkspace the parent of GLArea is a QWidget,
